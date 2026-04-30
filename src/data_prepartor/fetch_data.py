@@ -1,6 +1,6 @@
 """
 競馬データ取得スクリプト
-対象: 2021〜2025年 G1〜G3
+対象: 2021〜2025年 G1〜G3 + Listed + オープン特別
 出力: data/races.parquet, data/race_results.parquet
 """
 
@@ -16,14 +16,15 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
 YEARS = list(range(2021, 2026))
-GRADE_CODES = ["1", "2", "3"]  # G1, G2, G3
+# G1→G2→G3→Listed→OP の順で取得 (重複除去時に上位グレードが優先される)
+GRADE_CODES = ["1", "2", "3", "11", "4"]
 
 
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    logger.info(f"Collecting data for years={YEARS}, grades=G1/G2/G3")
-    df_races, df_results = collect(YEARS, GRADE_CODES)
+    logger.info(f"Collecting data for years={YEARS}, grades=G1/G2/G3/L/OP")
+    df_races, df_results = collect(YEARS, GRADE_CODES, jra_only=True)
 
     races_path = DATA_DIR / "races.parquet"
     results_path = DATA_DIR / "race_results.parquet"

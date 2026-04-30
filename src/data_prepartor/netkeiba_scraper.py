@@ -1,5 +1,5 @@
 """
-netkeiba.com から G1~G3 レース結果を取得するスクレイパー
+netkeiba.com から G1~G3・Listed・オープン特別 レース結果を取得するスクレイパー
 対象: 2021年〜2025年
 """
 
@@ -37,36 +37,44 @@ def get(url: str, params: dict | None = None) -> BeautifulSoup:
 # Step 1: グレードレース一覧を取得
 # ---------------------------------------------------------------------------
 
-GRADE_CODES = {"1": "G1", "2": "G2", "3": "G3"}
+GRADE_CODES = {"1": "G1", "2": "G2", "3": "G3", "11": "L", "4": "OP"}
+
+# JRA 競馬場コード (01=札幌 〜 10=小倉)
+JRA_JYO_CODES = [f"{i:02d}" for i in range(1, 11)]
 
 
-def fetch_race_list(year: int, grade_code: str) -> list[dict]:
+def _detect_grade_from_text(race_name: str) -> str | None:
+    """レース名テキストからグレードを判定する (例: 'ホープフルS(GI)' → 'G1')"""
+    if re.search(r"\(GI\)|（GI）|G1|GⅠ|\(JGI\)", race_name):
+        return "G1"
+    if re.search(r"\(GII\)|（GII）|G2|GⅡ|\(JGII\)", race_name):
+        return "G2"
+    if re.search(r"\(GIII\)|（GIII）|G3|GⅢ|\(JGIII\)", race_name):
+        return "G3"
+    if re.search(r"\(L\)|（L）", race_name):
+        return "L"
+    if re.search(r"\(OP\)|（OP）", race_name):
+        return "OP"
+    return None
+
+
+def fetch_race_list(year: int, grade_code: str, jra_only: bool = False) -> list[dict]:
     """
     netkeiba DB の検索ページから対象グレード・年のレース ID 一覧を取得する。
+    jra_only=True の場合、JRA競馬場 (jyo=01〜10) に限定する。
     """
     base_url = "https://db.netkeiba.com/"
-    params = {
-        "pid": "race_list",
-        "word": "",
-        "start_year": str(year),
-        "start_mon": "1",
-        "end_year": str(year),
-        "end_mon": "12",
-        f"grade[]": grade_code,
-        "sort": "date",
-        "list": "100",
-    }
 
     races = []
     page = 1
     while True:
-        params["page"] = str(page)
-        # grade[] は複数クエリパラメータのため手動組み立て
         query = (
             f"pid=race_list&word=&start_year={year}&start_mon=1"
             f"&end_year={year}&end_mon=12&grade[]={grade_code}"
             f"&sort=date&list=100&page={page}"
         )
+        if jra_only:
+            query += "&" + "&".join(f"jyo[]={c}" for c in JRA_JYO_CODES)
         url = f"{base_url}?{query}"
         logger.info(f"Fetching race list: year={year} grade={GRADE_CODES[grade_code]} page={page}")
         soup = get(url)
@@ -101,7 +109,11 @@ def fetch_race_list(year: int, grade_code: str) -> list[dict]:
                 continue
 
             race_id = m.group(1)
-            races.append({"race_id": race_id, "grade": GRADE_CODES[grade_code]})
+            # grade[]=4 (OP) はG1〜Lも含むため、レース名からグレードを判定
+            race_name = link_tag.get_text(strip=True)
+            detected = _detect_grade_from_text(race_name)
+            grade = detected if detected else GRADE_CODES[grade_code]
+            races.append({"race_id": race_id, "grade": grade})
 
         # 次ページ確認
         next_link = soup.find("a", string=re.compile(r"次"))
@@ -236,16 +248,19 @@ def fetch_odds(race_id: str) -> dict[str, str]:
 # メイン収集ロジック
 # ---------------------------------------------------------------------------
 
-def collect(years: list[int], grades: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+def collect(
+    years: list[int], grades: list[str], jra_only: bool = False,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     指定年・グレードのレース情報と結果を収集して DataFrame で返す。
+    jra_only=True の場合、JRA競馬場のみに限定する。
     """
     all_race_ids: list[dict] = []
 
     # グレード別レース ID 収集
     for year in years:
         for grade_code in grades:
-            rows = fetch_race_list(year, grade_code)
+            rows = fetch_race_list(year, grade_code, jra_only=jra_only)
             all_race_ids.extend(rows)
 
     # 重複除去
